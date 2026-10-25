@@ -5,6 +5,9 @@
 #   .\install.ps1 -Task -Resilient  计划任务每 5 分钟自检一次（睡眠唤醒/进程被杀也能自愈）
 #   .\install.ps1 -Task -Highest  计划任务以最高权限运行（这样才能自动连 Wi-Fi）
 #   .\install.ps1 -Uninstall   卸载
+#
+# Python：自动找 3.8+（PATH / py 启动器 / 注册表 / 常见目录）；
+#         想固定版本，先 set GDOU_PYTHON=...\python.exe 再运行本脚本。
 
 param(
     [switch]$Task,
@@ -21,23 +24,81 @@ $TaskName = 'GDOU-AutoLogin'
 $Startup  = [Environment]::GetFolderPath('Startup')
 $StartupVbs = Join-Path $Startup 'GDOU-AutoLogin.vbs'
 
-function Find-PythonW {
+function Get-PythonVersion {
+    param([string]$Exe)
+    try {
+        $v = & $Exe -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return ([string]($v | Select-Object -First 1)).Trim()
+    } catch { return $null }
+}
+
+function Test-PythonCandidate {
+    # 接受 python.exe / pythonw.exe 的路径；版本 >= 3.8 才算可用
+    param([string]$Exe)
+    if (-not $Exe) { return $null }
+    if (-not (Test-Path -LiteralPath $Exe)) { return $null }
+    $dir    = [System.IO.Path]::GetDirectoryName($Exe)
+    $pyExe  = Join-Path $dir 'python.exe'
+    $pywExe = Join-Path $dir 'pythonw.exe'
+    if (-not (Test-Path -LiteralPath $pyExe))  { return $null }
+    if (-not (Test-Path -LiteralPath $pywExe)) { return $null }
+    $ver = Get-PythonVersion $pyExe
+    if (-not $ver) { return $null }
+    $parts = $ver.Split('.')
+    if ([int]$parts[0] -lt 3) { return $null }
+    if ([int]$parts[0] -eq 3 -and [int]$parts[1] -lt 8) { return $null }
+    return [pscustomobject]@{ Python = $pyExe; PythonW = $pywExe; Version = $ver }
+}
+
+function Find-Python {
+    # 依次按「用户指定 -> PATH -> py 启动器 -> 注册表 -> 常见安装目录」找 Python 3.8+
+    # 用户想固定某个版本时，设置环境变量 GDOU_PYTHON 指向它的 python.exe 即可
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+
+    if ($env:GDOU_PYTHON) { $candidates.Add($env:GDOU_PYTHON) }
+
     $cmd = Get-Command 'python.exe' -ErrorAction SilentlyContinue
-    if ($cmd) {
-        $w = Join-Path (Split-Path $cmd.Source -Parent) 'pythonw.exe'
-        if (Test-Path $w) { return $w }
+    if ($cmd) { $candidates.Add($cmd.Source) }
+    $cmdw = Get-Command 'pythonw.exe' -ErrorAction SilentlyContinue
+    if ($cmdw) { $candidates.Add($cmdw.Source) }
+
+    $py = Get-Command 'py.exe' -ErrorAction SilentlyContinue
+    if ($py) {
+        try {
+            $exe = (& $py.Source -3 -c "import sys;print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($exe) { $candidates.Add(([string]$exe).Trim()) }
+        } catch { }
     }
+
+    foreach ($root in @('HKCU:\Software\Python\PythonCore',
+                        'HKLM:\Software\Python\PythonCore',
+                        'HKLM:\Software\WOW6432Node\Python\PythonCore')) {
+        Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+            $ipKey = Join-Path $_.PSPath 'InstallPath'
+            if (Test-Path $ipKey) {
+                $ip = (Get-ItemProperty -Path $ipKey -ErrorAction SilentlyContinue).'(default)'
+                if ($ip) { $candidates.Add((Join-Path $ip 'python.exe')) }
+            }
+        }
+    }
+
+    # 兜底：注册表里没有、也没进 PATH 的绿色版/便携版
     $patterns = @(
-        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python*\pythonw.exe'),
-        'C:\Python*\pythonw.exe',
-        (Join-Path $env:ProgramFiles 'Python*\pythonw.exe'),
-        'D:\Python*\pythonw.exe',
-        'D:\Program Files\Python*\pythonw.exe',
-        'D:\Programming\Python\Python*\pythonw.exe'
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python*\python.exe'),
+        'C:\Python*\python.exe',
+        (Join-Path $env:ProgramFiles 'Python*\python.exe'),
+        'D:\Python*\python.exe',
+        'D:\Program Files\Python*\python.exe',
+        'D:\Programming\Python\Python*\python.exe'
     )
     foreach ($p in $patterns) {
-        $hit = Get-ChildItem $p -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($hit) { return $hit.FullName }
+        Get-ChildItem $p -ErrorAction SilentlyContinue | ForEach-Object { $candidates.Add($_.FullName) }
+    }
+
+    foreach ($c in $candidates) {
+        $hit = Test-PythonCandidate $c
+        if ($hit) { return $hit }
     }
     return $null
 }
@@ -62,19 +123,18 @@ if (-not (Test-Path $Script)) {
     throw "找不到 gdou_login.py。请把 install.ps1 和它放在同一个文件夹里。"
 }
 
-$py = Find-PythonW
-if (-not $py) {
-    throw '找不到 pythonw.exe。请先安装 Python 3（安装时勾选 "Add python.exe to PATH"）。'
+$found = Find-Python
+if (-not $found) {
+    throw '找不到 Python 3.8+（或缺少 pythonw.exe）。请先安装 Python 3 并勾选 "Add python.exe to PATH"，或用 set GDOU_PYTHON=D:\Python\Python311\python.exe 指定。'
 }
-Write-Host "使用解释器：$py"
+$py    = $found.PythonW
+$pyExe = $found.Python
+Write-Host "使用解释器：$py（Python $($found.Version)）"
 
 # 语法自检，避免把坏文件装进启动项
-$pyExe = Join-Path (Split-Path $py -Parent) 'python.exe'
-if (Test-Path $pyExe) {
-    & $pyExe -m py_compile $Script
-    if ($LASTEXITCODE -ne 0) { throw 'gdou_login.py 语法检查未通过' }
-    Write-Host '语法检查通过。'
-}
+& $pyExe -m py_compile $Script
+if ($LASTEXITCODE -ne 0) { throw 'gdou_login.py 语法检查未通过' }
+Write-Host '语法检查通过。'
 
 if ($Task) {
     $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

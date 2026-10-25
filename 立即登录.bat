@@ -1,8 +1,14 @@
 @echo off
 chcp 65001 >nul
+set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
-set "PY=python"
-where python >nul 2>nul || set "PY=D:\Programming\Python\Python310\python.exe"
+call "%~dp0_find_python.bat"
+if errorlevel 1 (
+    echo.
+    pause
+    exit /b 1
+)
+echo 使用解释器：%PY%
 echo 正在尝试登录校园网……
 "%PY%" "%~dp0gdou_login.py" --once --wifi
 echo.

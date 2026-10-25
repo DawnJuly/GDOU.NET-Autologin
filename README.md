@@ -3,7 +3,7 @@
 一个 **纯 Python 标准库** 的小程序，开机后自动帮你完成广东海洋大学校园网的深澜（srun）认证，不用每次手动打开认证页。
 
 - 协议：深澜 srun（`srun_portal`），海大用的就是这套
-- 依赖：Python 3.8+，**不需要 pip 安装任何东西**
+- 依赖：Python 3.8+（3.8 / 3.9 / 3.10 / 3.11 / 3.12 都可以），**不需要 pip 安装任何东西**；脚本会自动找你机器上的 Python，不用改路径
 - 行为：开机（登录 Windows）后后台静默运行；发现断网就重新认证；睡眠唤醒后自动重连
 - 账号密码只存在本地 `config.json` 里，不会发往除学校认证服务器以外的任何地方
 - `config.json` 已在 `.gitignore` 里，**不会**被提交到仓库
@@ -21,6 +21,7 @@
 | `诊断.bat` | 打印网络/认证服务器探测结果（出问题时先跑这个） |
 | `卸载.bat` | 取消开机自启 |
 | `install.ps1` | 安装/卸载脚本本体 |
+| `_find_python.bat` | 给批处理找 Python 3.8+ 解释器（自动探测，也可用 `GDOU_PYTHON` 指定） |
 | `logs/gdou_login.log` | 运行日志 |
 | `tests/` | 自动化测试（算法与参考实现比对 + 假服务器联调） |
 
@@ -43,6 +44,19 @@ copy config.example.json config.json
 ```powershell
 .\install.ps1 -Task     # 注册计划任务，登录后 20 秒启动
 ```
+
+### 指定用哪个 Python
+
+默认会自动找：`GDOU_PYTHON` 环境变量 → PATH 里的 `python` → `py` 启动器（任意 3.x）→ 注册表 / 常见安装目录，只接受 3.8 及以上、且带 `pythonw.exe` 的解释器。
+
+机器上装了多个版本、想固定用某一个时，先指定再安装：
+
+```bat
+set GDOU_PYTHON=D:\Python\Python310\python.exe
+安装.bat
+```
+
+`set` 只对当前命令行窗口有效；想永久生效可以用 `setx GDOU_PYTHON "D:\Python\Python310\python.exe"`，之后 `立即登录.bat`、`诊断.bat` 都会用这个解释器。
 
 ### 关于"自动连 Wi-Fi"
 
