@@ -5,6 +5,9 @@ config.json
 logs/
 *.log
 
+# 单实例锁文件
+gdou_login.lock
+
 # Python
 __pycache__/
 *.py[cod]

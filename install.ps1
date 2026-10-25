@@ -30,7 +30,10 @@ function Find-PythonW {
     $patterns = @(
         (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python*\pythonw.exe'),
         'C:\Python*\pythonw.exe',
-        (Join-Path $env:ProgramFiles 'Python*\pythonw.exe')
+        (Join-Path $env:ProgramFiles 'Python*\pythonw.exe'),
+        'D:\Python*\pythonw.exe',
+        'D:\Program Files\Python*\pythonw.exe',
+        'D:\Programming\Python\Python*\pythonw.exe'
     )
     foreach ($p in $patterns) {
         $hit = Get-ChildItem $p -ErrorAction SilentlyContinue | Select-Object -First 1

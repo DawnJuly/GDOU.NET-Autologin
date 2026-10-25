@@ -97,6 +97,7 @@ python gdou_login.py --once --wifi
 ```bat
 python gdou_login.py            :: 守护模式（开机自启用的就是这个）
 python gdou_login.py --once     :: 只登录一次
+python gdou_login.py --logout   :: 注销当前 IP（调试用）
 python gdou_login.py --probe    :: 诊断
 python gdou_login.py --status   :: 当前是否已联网
 python gdou_login.py --wifi     :: 先连 Wi-Fi 再登录

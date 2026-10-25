@@ -14,7 +14,6 @@ import reference_crypto as ref      # noqa: E402
 import mock_srun_server as mock     # noqa: E402
 
 mock.REF = ref
-app.INTERNET_PENDING = True
 # 测试里不要真去访问外网
 app.internet_ok = lambda timeout=4: False
 

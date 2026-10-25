@@ -11,6 +11,7 @@
     python gdou_login.py --probe         # 诊断：打印本机 IP/网关/认证服务器探测结果
     python gdou_login.py --status        # 检查当前是否已联网
     python gdou_login.py --wifi          # 先尝试连接配置里的 Wi-Fi 再登录
+    python gdou_login.py --logout        # 注销当前 IP（调试用）
 """
 
 import argparse
@@ -347,11 +348,15 @@ def default_gateway():
 
 
 def internet_ok(timeout=4):
-    """能否直连外网（返回 True 说明已认证成功）"""
+    """能否直连外网（返回 True 说明已认证成功）。
+
+    探测地址正常时都返回 204；未认证时若网关做 DNS 劫持，这些域名会解析到
+    认证服务器并回 200 + 认证页 HTML，所以 200 一律不算在线，只认 204。
+    """
     for url in PROBE_URLS:
         try:
             status, _hdrs, _body, _final = http_get(url, timeout=timeout, follow=False)
-            if status in (200, 204):
+            if status == 204:
                 return True
         except Exception:
             continue
@@ -369,8 +374,9 @@ def _host_of(url):
 def _looks_blank(text):
     """校园网 AC 对"不像浏览器"的请求经常只回一个空壳：<html></html>"""
     t = re.sub(r"\s+", "", (text or "").lower())
-    return t in ("", "<html></html>", "<html><body></body></html>", "<html/>",
-                 "<html><head></head><body></body></html>", "<html><body></body></html>")
+    return t in ("", "<html></html>", "<html/>",
+                 "<html><head></head><body></body></html>",
+                 "<html><body></body></html>")
 
 
 def _dns_hijack_ip():
@@ -450,20 +456,35 @@ def probe_portal(host, username, ip, timeout=4):
 
 def find_portal(cfg, log):
     """返回 (host, ac_id)"""
+    global _cached_portal
+
     if cfg.get("portal"):
         host = _host_of(cfg["portal"])
         ip = local_ip_for(host.split(":")[0])
         ok, _ = probe_portal(host, cfg["username"], ip)
         if ok:
             log("使用配置里的认证服务器：%s" % host)
-            return host, cfg.get("ac_id") or None
+            ac = cfg.get("ac_id") or None
+            _cached_portal = (host, ac)
+            return host, ac
         log("配置的认证服务器 %s 无响应，改为自动探测" % host, "WARN")
+
+    if _cached_portal:
+        host, ac = _cached_portal
+        ip = local_ip_for(host.split(":")[0])
+        ok, _ = probe_portal(host, cfg["username"], ip)
+        if ok:
+            log("复用上次的认证服务器：%s" % host)
+            return host, ac
+        log("上次的认证服务器 %s 这次无响应，重新探测" % host, "WARN")
+        _cached_portal = None
 
     for host, ac, page in detect_interception(log):
         ip = local_ip_for(host.split(":")[0])
         ok, detail = probe_portal(host, cfg["username"], ip)
         if ok:
             log("从认证页探测到服务器：%s（ac_id=%s）" % (host, ac))
+            _cached_portal = (host, ac)
             return host, ac
         log("候选 %s 不是深澜接口：%s" % (host, detail[:80]), "WARN")
 
@@ -483,6 +504,7 @@ def find_portal(cfg, log):
         ok, _ = probe_portal(host, cfg["username"], ip)
         if ok:
             log("探测到认证服务器：%s" % host)
+            _cached_portal = (host, None)
             return host, None
     return None, None
 
@@ -527,17 +549,24 @@ def wifi_connect(ssid, log):
 # ----------------------------------------------------------------------------
 _token = ""
 _last_portal_page = None   # 最近一次探测到的认证页地址，供 --open-portal 使用
+_cached_portal = None      # 上次成功用过的 (host, ac_id)，优先复用，省掉每轮完整探测
+
+
+def full_username(cfg):
+    """按运营商后缀补全账号（login/logout 共用）"""
+    username = cfg["username"]
+    if cfg.get("domain"):
+        domain = cfg["domain"] if cfg["domain"].startswith("@") else "@" + cfg["domain"]
+        if not username.endswith(domain):
+            username = username + domain
+    return username
 
 
 def login_once(cfg, log, verbose=False):
     """执行一次完整登录，成功返回 True"""
     global _token
 
-    username = cfg["username"]
-    if cfg.get("domain"):
-        domain = cfg["domain"] if cfg["domain"].startswith("@") else "@" + cfg["domain"]
-        if not username.endswith(domain):
-            username = username + domain
+    username = full_username(cfg)
     password = cfg["password"]
 
     host, detected_ac = find_portal(cfg, log)
@@ -644,9 +673,50 @@ def login_once(cfg, log, verbose=False):
         if isinstance(result, dict):
             reason = result.get("error_msg") or result.get("error") or result.get("suc_msg") or ""
         log("登录被拒绝（ac_id=%s）：%s" % (ac_id, reason or text.strip()[:160]), "WARN")
+        if "ldap_bind" in str(reason).lower():
+            # 这是服务端 LDAP 校验失败。实测：账号密码错会报这个，ac_id 对了也一样。
+            log("这条就是「账号或密码错误」：先用浏览器打开认证页登录确认密码，"
+                "再把正确密码填进 config.json（改完要重启守护进程才生效）", "WARN")
         if "ip" in str(reason).lower() or "acid" in str(reason).lower() or "ac_id" in str(reason).lower():
             break  # 换 ac_id 也没用
 
+    return False
+
+
+def logout_once(cfg, log):
+    """注销当前 IP，调试用。服务器回执成功，或注销后确实断网了，都算成功"""
+    host, detected_ac = find_portal(cfg, log)
+    if not host:
+        log("没能找到认证服务器，无法注销", "ERROR")
+        return False
+
+    username = full_username(cfg)
+    ac_id = str(cfg.get("ac_id") or detected_ac or "1")
+    ip = local_ip_for(host.split(":")[0]) or ""
+
+    params = {
+        "callback": "cb",
+        "action": "logout",
+        "username": username,
+        "ac_id": ac_id,
+        "ip": ip,
+        "_": str(int(time.time() * 1000)),
+    }
+    url = "http://%s/cgi-bin/srun_portal?%s" % (host, urllib.parse.urlencode(params))
+    try:
+        _status, _h, body, _f = http_get(url, timeout=8)
+    except Exception as exc:
+        log("注销请求失败：%s" % exc, "ERROR")
+        return False
+
+    text = decode(body)
+    result = _parse_jsonp(text)
+    ecode = result.get("ecode") if isinstance(result, dict) else None
+    time.sleep(2)
+    if str(ecode) == "0" or not internet_ok():
+        log("已注销（服务器回执：%s）" % text.strip()[:160])
+        return True
+    log("注销可能未生效，外网仍可访问：%s" % text.strip()[:160], "WARN")
     return False
 
 
@@ -684,16 +754,57 @@ def _login_ok(result):
 # ----------------------------------------------------------------------------
 # 守护模式
 # ----------------------------------------------------------------------------
+LOCK_PATH = os.path.join(BASE_DIR, "gdou_login.lock")
+
+
 def acquire_single_instance():
-    """用本地端口占用做单实例锁，返回 socket 或 None"""
+    """锁文件 + 本地端口做单实例锁，返回 listening socket 或 None。
+
+    端口随机分配而不是写死，避免固定端口被其它程序占用后守护永远起不来；
+    锁文件里记着端口号，后来者通过能否连上它判断上一个实例是否真的还活着
+    （连不上说明是崩溃残留的陈锁，直接接管）。
+    """
+    if os.path.exists(LOCK_PATH):
+        try:
+            with open(LOCK_PATH, "r", encoding="ascii") as f:
+                prev_port = int(f.read().strip())
+            s = socket.create_connection(("127.0.0.1", prev_port), timeout=1)
+            s.close()
+            return None  # 上一个实例还活着
+        except Exception:
+            try:
+                os.remove(LOCK_PATH)   # 陈锁，接管
+            except OSError:
+                pass
+
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        s.bind(("127.0.0.1", 51999))
+        s.bind(("127.0.0.1", 0))
         s.listen(1)
-        return s
     except OSError:
         s.close()
         return None
+    try:
+        fd = os.open(LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        s.close()
+        return None  # 并发抢锁：别的实例刚建好锁，让给它
+    except OSError:
+        return s  # 锁文件写不了（只读位置）：保护失效，程序照常运行
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(str(s.getsockname()[1]))
+    return s
+
+
+def release_single_instance(lock):
+    try:
+        lock.close()
+    except Exception:
+        pass
+    try:
+        os.remove(LOCK_PATH)
+    except OSError:
+        pass
 
 
 def run_daemon(cfg, log):
@@ -701,6 +812,13 @@ def run_daemon(cfg, log):
     if lock is None:
         log("已有一个实例在运行，退出", "WARN")
         return 0
+    try:
+        return _daemon_loop(cfg, log)
+    finally:
+        release_single_instance(lock)
+
+
+def _daemon_loop(cfg, log):
     log("守护模式启动（检查间隔 %ss）" % cfg.get("check_interval", 60))
     try:
         if cfg.get("wifi_ssid"):
@@ -743,6 +861,13 @@ def load_config():
         cfg = json.load(f)
     if not cfg.get("username") or not cfg.get("password"):
         raise SystemExit("config.json 里的 username / password 不能为空")
+    for field in ("username", "password"):
+        try:
+            str(cfg[field]).encode("latin-1")
+        except UnicodeEncodeError:
+            raise SystemExit(
+                "config.json 里的 %s 含有中文等非 ASCII 字符，深澜协议的加密"
+                "实现不支持，请改用纯英文/数字的上网密码" % field)
     return cfg
 
 
@@ -753,6 +878,7 @@ def main(argv=None):
     ap.add_argument("--probe", action="store_true", help="诊断网络与认证服务器")
     ap.add_argument("--status", action="store_true", help="只检查当前是否已联网")
     ap.add_argument("--wifi", action="store_true", help="先尝试连接配置里的 Wi-Fi")
+    ap.add_argument("--logout", action="store_true", help="注销当前 IP（调试用）")
     ap.add_argument("--open-portal", action="store_true",
                     help="找出认证页并用浏览器打开（Windows 那个「打开浏览器」不灵时用这个）")
     ap.add_argument("--no-echo", action="store_true", help="不往控制台打印（只在日志里记录）")
@@ -808,6 +934,9 @@ def main(argv=None):
                                             "" if ok else detail[:100]))
         log("===== 诊断结束 =====")
         return 0
+
+    if args.logout:
+        return 0 if logout_once(cfg, log) else 1
 
     if args.wifi and cfg.get("wifi_ssid"):
         try:
