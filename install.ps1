@@ -176,7 +176,9 @@ else {
 Set sh = CreateObject("WScript.Shell")
 sh.Run $runLine, 0, False
 "@
-    Set-Content -Path $StartupVbs -Value $content -Encoding Default
+    # 用 Unicode（UTF-16 LE + BOM）写 VBS：中文注释/含中文的用户名路径在任何系统区域设置下都不乱码，
+    # WSH 能直接识别带 BOM 的 Unicode 脚本。
+    Set-Content -Path $StartupVbs -Value $content -Encoding Unicode
     Write-Host "已写入启动项：$StartupVbs" -ForegroundColor Green
     Write-Host '下次登录 Windows 时会自动在后台连接并认证校园网。'
 }

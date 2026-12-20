@@ -15,7 +15,9 @@ import mock_srun_server as mock     # noqa: E402
 
 mock.REF = ref
 # 测试里不要真去访问外网
-app.internet_ok = lambda timeout=4: False
+# 新的 login_once 约定 = 认证接口成功 + 外网确认可通，才算成功；用可控开关模拟外网。
+online = {"ok": False}
+app.internet_ok = lambda timeout=4: online["ok"]
 
 logs = []
 log = lambda msg, level="INFO": logs.append("[%s] %s" % (level, msg))
@@ -46,6 +48,7 @@ def base_cfg(port, **kw):
 def main():
     # --- 正常登录 ---
     srv, state, port = mock.start()
+    online["ok"] = True
     ok = app.login_once(base_cfg(port), log)
     check("正常登录返回 True", ok, "\n".join(logs))
     check("服务端校验全部通过", not state.errors, state.errors)
@@ -63,10 +66,20 @@ def main():
     logs.clear()
     srv, state, port = mock.start()
     state.password = "wrong-password"
+    online["ok"] = False
     ok = app.login_once(base_cfg(port), log)
     check("密码错误返回 False", ok is False)
     check("密码错误只尝试一轮", state.login_calls == 1, state.login_calls)
     check("错误原因写进日志", any("登录被拒绝" in m for m in logs), logs[-1] if logs else "")
+    srv.shutdown()
+
+    # --- 认证接口成功、但外网确认不通：新契约要求返回 False ---
+    logs.clear()
+    srv, state, port = mock.start()
+    online["ok"] = False
+    ok = app.login_once(base_cfg(port), log)
+    check("认证成功但外网不通返回 False", ok is False)
+    check("外网不通时给出提示", any("仍无法访问外网" in m for m in logs), logs[-1] if logs else "")
     srv.shutdown()
 
     # --- ac_id 回退：配置错了要用候选值重试 ---
@@ -74,6 +87,7 @@ def main():
     srv, state, port = mock.start()
     state.ac_id = "1"
     cfg = base_cfg(port, ac_id="99", ac_id_candidates=["1"])
+    online["ok"] = True
     ok = app.login_once(cfg, log)
     check("ac_id 错误时能回退到候选值", ok is True, "\n".join(logs))
     srv.shutdown()
@@ -82,6 +96,7 @@ def main():
     logs.clear()
     srv, state, port = mock.start()
     state.username = "202500000001@telecom"
+    online["ok"] = True
     ok = app.login_once(base_cfg(port, domain="telecom"), log)
     check("username 自动补 @telecom", ok is True, "\n".join(logs))
     srv.shutdown()
@@ -96,6 +111,7 @@ def main():
         host, acid = app.find_portal(cfg, log)
         check("能从 302 劫持跳转探测到认证服务器", host == "127.0.0.1:%d" % port, host)
         check("能从跳转 URL 解析出 ac_id", acid == "1", acid)
+        online["ok"] = True
         ok = app.login_once(cfg, log)
         check("探测到服务器后能登录成功", ok is True, "\n".join(logs))
     finally:
