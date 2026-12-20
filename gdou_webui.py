@@ -673,6 +673,30 @@ class WebUIHandler(BaseHTTPRequestHandler):
             pass
         finally:
             self.close_connection = True
+            # 错误响应（400/413/415/403/405…）可能在请求体还没读完时就返回。
+            # 如果此时直接 close，Windows 会对未读数据回 RST，客户端偶发读不到响应
+            # （ConnectionAbortedError / WinError 10053）。先把已到达的请求体读掉再关连接。
+            try:
+                _raw_len = self.headers.get("Content-Length") if self.headers is not None else None
+                _declared = int(_raw_len) if _raw_len not in (None, "") else 0
+            except Exception:
+                _declared = -1
+            if _declared != getattr(self, "_body_bytes_read", 0):
+                self._drain_unread_body()
+
+    def _drain_unread_body(self):
+        """丢弃请求里尚未读取的字节（最多等 50ms），避免 close 时触发 TCP RST。"""
+        try:
+            self.connection.settimeout(0.05)
+            for _ in range(64):
+                try:
+                    chunk = self.rfile.read1(65536)
+                except Exception:
+                    break
+                if not chunk:
+                    break
+        except Exception:
+            pass
 
     def _send_json(self, status, obj, extra=None):
         body = json.dumps(obj, ensure_ascii=False, default=str)
