@@ -964,7 +964,1058 @@ html[data-tone="offline"] .signal__ring--arc { animation: signal-spin 10s linear
 <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
 
 <script>
-/*__MAIN_SCRIPT__*/
+(function () {
+  "use strict";
+  var root = document.documentElement;
+  if (root.getAttribute("data-view") !== "app") return;
+  var TOKEN = "";
+  try { TOKEN = String(window.__GDOU_TOKEN__ || ""); } catch (err0) { TOKEN = ""; }
+  try { delete window.__GDOU_TOKEN__; } catch (err1) { window.__GDOU_TOKEN__ = ""; }
+  if (!TOKEN) return;
+
+  function byId(id) { return document.getElementById(id); }
+  var IDS = [
+    "heroState", "heroSub", "signal", "connBanner", "connBannerText", "onboarding", "onboardingText", "onboardingJump",
+    "daemonPill", "daemonPillText", "phasePill", "phasePillText", "syncState", "syncText", "lastMessage",
+    "statusResultWrap", "statusResult", "notRunningNotice", "notRunningText", "lastCheck", "lastCheckSub",
+    "nextCheck", "nextCheckSub", "idleValue", "idleSub", "accountValue", "accountSub", "policyText", "statusAnnouncer",
+    "btnCheck", "btnPortal", "btnRefresh", "btnUninstall", "btnShutdown", "actionNote", "actionNoteText",
+    "accountForm", "username", "password", "passwordToggle", "domain", "portal", "ac_id", "wifi_ssid",
+    "check_interval", "retry_interval", "idle_timeout_minutes", "idle_poll_interval", "installAutostart",
+    "btnActivate", "activateError", "activateErrorText", "activationResult", "activationSummary",
+    "activationProgress", "activationHint", "stepList", "followup", "followupText",
+    "configPill", "configFileState", "configPath", "reassure", "overrideNote", "overrideText", "envSummary",
+    "envList", "sourceList", "errorsBlock", "errorList",
+    "autostartCard", "autostartTitle", "autostartPill", "autostartDetail", "autostartPath", "autostartPathText",
+    "autostartReenable", "diagConfigPath", "diagLogPath", "diagPython", "diagPythonExe", "diagBaseDir",
+    "logMeta", "logBox", "toastRegion", "invalidDetail"
+  ];
+  var U = {};
+  IDS.forEach(function (id) { U[id] = byId(id); });
+
+  var FALLBACK_ENV = [
+    { name: "GDOU_USERNAME", set: false, required: true, note: "学号 / 工号（必需）" },
+    { name: "GDOU_PASSWORD", set: false, required: true, note: "上网密码（必需）" }
+  ];
+
+  var S = {
+    overview: null,
+    clockOffset: 0,
+    loaded: false,
+    prefilled: false,
+    formTouched: false,
+    stopped: false,
+    authLost: false,
+    closed: false,
+    connectionError: null,
+    failCount: 0,
+    pollTimer: null,
+    pollInFlight: null,
+    fastUntil: 0,
+    logSignature: "",
+    envSignature: "",
+    sourceSignature: "",
+    errorSignature: "",
+    activation: null,
+    lastAnnouncement: ""
+  };
+  var B = { activate: false, check: false, portal: false, refresh: false, uninstall: false, shutdown: false };
+  var activateClockId = null;
+  var activateElapsed = 0;
+
+  // ---------- 小工具 ----------
+  function setText(node, text) {
+    var value = text === null || text === undefined ? "" : String(text);
+    if (node.textContent !== value) node.textContent = value;
+  }
+  function show(node, visible) {
+    var hideIt = !visible;
+    if (node.hidden !== hideIt) node.hidden = hideIt;
+  }
+  function create(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function setInput(input, value) {
+    var next = value === null || value === undefined ? "" : String(value);
+    if (input.value !== next) input.value = next;
+  }
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  function finiteNumber(value) {
+    if (value === null || value === undefined || value === "") return null;
+    var n = Number(value);
+    return isFinite(n) ? n : null;
+  }
+  function clockText(epoch) {
+    var n = finiteNumber(epoch);
+    if (n === null) return "—";
+    var d = new Date(n * 1000);
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+  function agoText(epoch, now) {
+    var n = finiteNumber(epoch);
+    if (n === null) return "—";
+    var sec = Math.max(0, now - n);
+    if (sec < 5) return "刚刚";
+    if (sec < 60) return Math.floor(sec) + " 秒前";
+    if (sec < 3600) return Math.floor(sec / 60) + " 分钟前";
+    if (sec < 86400) return Math.floor(sec / 3600) + " 小时前";
+    return Math.floor(sec / 86400) + " 天前";
+  }
+  function inText(epoch, now) {
+    var n = finiteNumber(epoch);
+    if (n === null) return "—";
+    var sec = n - now;
+    if (sec <= 0) return "即将开始";
+    if (sec < 60) return "约 " + Math.ceil(sec) + " 秒后";
+    if (sec < 3600) return "约 " + Math.ceil(sec / 60) + " 分钟后";
+    if (sec < 86400) return "约 " + Math.round(sec / 3600) + " 小时后";
+    return "约 " + Math.round(sec / 86400) + " 天后";
+  }
+  function spanText(sec) {
+    var n = finiteNumber(sec);
+    if (n === null) return "—";
+    var s = Math.max(0, Math.round(n));
+    if (s < 60) return s + " 秒";
+    if (s < 3600) return Math.floor(s / 60) + " 分 " + pad2(s % 60) + " 秒";
+    return Math.floor(s / 3600) + " 小时 " + Math.floor((s % 3600) / 60) + " 分";
+  }
+  function minutesText(seconds) {
+    var n = Number(seconds);
+    if (!isFinite(n)) return "0";
+    return String(Math.round((n / 60) * 100) / 100);
+  }
+  function durationPhrase(seconds) {
+    var n = Number(seconds);
+    if (!isFinite(n) || n < 0) return "0 秒";
+    if (n < 60) return Math.round(n) + " 秒";
+    return minutesText(n) + " 分钟";
+  }
+  function sentence(text) {
+    var s = text === null || text === undefined ? "" : String(text).trim();
+    if (!s) return "";
+    var tail = s.charAt(s.length - 1);
+    if ("。！？.!?".indexOf(tail) === -1) s += "。";
+    return s;
+  }
+  function nowSec() { return Date.now() / 1000 + (S.clockOffset || 0); }
+
+  // ---------- 状态映射 ----------
+  function derivePhase(d) {
+    if (!d || d.running !== true) {
+      return { key: "stopped", hero: "未运行", sub: "等待激活", pill: "未运行", tone: "stopped" };
+    }
+    var phase = d.phase;
+    if (d.paused || d.mode === "idle" || phase === "idle") {
+      return { key: "idle", hero: "空闲暂停", sub: "网络检测已让路", pill: "空闲暂停", tone: "idle" };
+    }
+    if (phase === "starting") {
+      return { key: "starting", hero: "正在启动", sub: "加载配置中", pill: "正在启动", tone: "checking" };
+    }
+    if (phase === "checking") {
+      return { key: "checking", hero: "正在检测", sub: "确认网络连接中", pill: "正在检测", tone: "checking" };
+    }
+    if (phase === "online" || d.online === true) {
+      return { key: "online", hero: "在线", sub: "连接正常", pill: "在线", tone: "online" };
+    }
+    if (phase === "offline" || d.online === false) {
+      return { key: "offline", hero: "离线", sub: "未连接，将自动重试", pill: "离线", tone: "offline" };
+    }
+    return { key: "running", hero: "运行中", sub: "等待状态更新", pill: "运行中", tone: "checking" };
+  }
+  function applyHero(phase) {
+    setText(U.heroState, phase.hero);
+    setText(U.heroSub, phase.sub);
+    setText(U.phasePillText, phase.pill);
+    root.setAttribute("data-tone", phase.tone);
+    U.signal.setAttribute("aria-label", "当前连接状态：" + phase.hero);
+  }
+  function policyText(d, eff) {
+    var interval = Number(d.running ? d.check_interval : eff.check_interval);
+    var idle = Number(d.running ? d.idle_timeout : eff.idle_timeout);
+    if (!isFinite(interval) || interval <= 0) interval = 60;
+    if (!isFinite(idle) || idle < 0) idle = 1800;
+    var head = "使用电脑时每 " + interval + " 秒检查连接；";
+    if (idle === 0) return head + "空闲暂停已关闭（0 分钟）：连续无键鼠操作时仍按间隔检测。";
+    return head + "连续 " + durationPhrase(idle) + "无键鼠操作后暂停一切网络检测，把校园网让给手机；重新操作后立即恢复。";
+  }
+
+  // ---------- 首次预填与凭据提示 ----------
+  function prefillForm(eff) {
+    setInput(U.username, eff.username);
+    setInput(U.domain, eff.domain);
+    setInput(U.portal, eff.portal);
+    setInput(U.ac_id, eff.ac_id);
+    setInput(U.wifi_ssid, eff.wifi_ssid);
+    setInput(U.check_interval, eff.check_interval);
+    setInput(U.retry_interval, eff.retry_interval);
+    setInput(U.idle_poll_interval, eff.idle_poll_interval);
+    var idleSec = finiteNumber(eff.idle_timeout);
+    setInput(U.idle_timeout_minutes, idleSec === null ? "" : String(Math.round((idleSec / 60) * 10000) / 10000));
+  }
+  function updatePasswordPlaceholder(eff) {
+    var hasSaved = eff && eff.password_set === true;
+    var next = hasSaved ? "已保存，留空不修改" : "未保存";
+    if (U.password.placeholder !== next) U.password.placeholder = next;
+  }
+  function setPasswordVisibility(plain) {
+    U.password.type = plain ? "text" : "password";
+    U.passwordToggle.setAttribute("aria-pressed", plain ? "true" : "false");
+    U.passwordToggle.setAttribute("aria-label", plain ? "隐藏密码" : "显示密码");
+    setText(U.passwordToggle, plain ? "隐藏" : "显示");
+  }
+  function clearPasswordField() {
+    U.password.value = "";
+    setPasswordVisibility(false);
+  }
+
+  // ---------- 当前状态渲染 ----------
+  function renderOnboarding(cfg) {
+    var missing = Array.isArray(cfg.missing_fields) ? cfg.missing_fields : [];
+    var missingEnv = Array.isArray(cfg.missing_env) ? cfg.missing_env : [];
+    var exists = cfg.exists === true;
+    var errors = Array.isArray(cfg.errors) ? cfg.errors : [];
+    var need = (!exists) || missing.length > 0;
+    show(U.onboarding, need);
+    if (!need) return;
+    var pieces = [];
+    if (missingEnv.length) pieces.push("当前未设置必需环境变量 " + missingEnv.join("、") + "。");
+    else pieces.push("必需环境变量均已设置，但配置仍不完整。");
+    if (!exists && missing.length === 0) {
+      pieces.push("config.json 尚未创建，不过环境变量已提供可用凭据。核对下方预填的账号后点击「保存并激活」，即可把配置写入本机并启动守护进程。");
+    } else if (!exists) {
+      pieces.push("config.json 尚未创建，还没有账号和密码。");
+      pieces.push("填写下方账号和密码并点击「保存并激活」即可激活。");
+    } else if (missing.indexOf("username") !== -1 && missing.indexOf("password") !== -1) {
+      pieces.push("config.json 里还没有账号和密码。填写下方账号和密码并点击「保存并激活」即可激活。");
+    } else if (missing.indexOf("username") !== -1) {
+      pieces.push("config.json 里还没有账号。填写下方账号后点击「保存并激活」即可激活。");
+    } else if (missing.indexOf("password") !== -1) {
+      pieces.push("config.json 里已有账号，但还没有密码。在下方补上密码并点击「保存并激活」即可激活。");
+    } else {
+      pieces.push("请检查并补全下方表单后点击「保存并激活」。");
+    }
+    if (errors.length) pieces.push("另外还有需要修正的错误，请查看「环境自检」中的提示。");
+    setText(U.onboardingText, pieces.join(""));
+  }
+
+  function buildEnvList(env) {
+    var frag = document.createDocumentFragment();
+    env.forEach(function (item) {
+      var isSet = item.set === true;
+      var required = item.required === true;
+      var li = create("li", "env-item " + (isSet ? "is-set" : (required ? "is-required-missing" : "is-unset")));
+      var dot = create("span", "env-item__dot");
+      dot.setAttribute("aria-hidden", "true");
+      li.appendChild(dot);
+      var body = create("div", "env-item__body");
+      var line = create("div", "env-item__line");
+      line.appendChild(create("code", "env-item__name", item.name || ""));
+      if (required) line.appendChild(create("span", "env-item__req", "必需"));
+      body.appendChild(line);
+      if (item.note) body.appendChild(create("p", "env-item__note", item.note));
+      li.appendChild(body);
+      li.appendChild(create("span", "env-item__state", isSet ? "已设置" : "未设置"));
+      frag.appendChild(li);
+    });
+    U.envList.replaceChildren(frag);
+  }
+  function buildSourceList(sources) {
+    var definitions = [
+      { key: "username", label: "学号（username）", envName: "GDOU_USERNAME" },
+      { key: "password", label: "密码（password）", envName: "GDOU_PASSWORD" }
+    ];
+    var frag = document.createDocumentFragment();
+    definitions.forEach(function (def) {
+      var source = sources[def.key] || null;
+      var text = source === "env" ? "环境变量 " + def.envName : (source === "config" ? "config.json" : "未设置");
+      var li = create("li", "source-item");
+      li.setAttribute("data-source", source || "none");
+      li.appendChild(create("span", "source-item__label", def.label));
+      li.appendChild(create("span", "source-item__value", text));
+      frag.appendChild(li);
+    });
+    U.sourceList.replaceChildren(frag);
+  }
+  function renderCheckup(cfg) {
+    var valid = cfg.valid === true;
+    var exists = cfg.exists === true;
+    var errors = Array.isArray(cfg.errors) ? cfg.errors : [];
+    var missingEnv = Array.isArray(cfg.missing_env) ? cfg.missing_env : [];
+    var env = Array.isArray(cfg.env) && cfg.env.length ? cfg.env : FALLBACK_ENV;
+    var sources = cfg.sources && typeof cfg.sources === "object" ? cfg.sources : {};
+    var overrides = Array.isArray(cfg.env_overrides) ? cfg.env_overrides : [];
+
+    U.configPill.setAttribute("data-kind", valid ? "ok" : (errors.length ? "error" : "warn"));
+    setText(U.configPill, valid ? "配置有效" : (errors.length ? "需要修正" : "待补全"));
+    var stateText;
+    if (cfg.file_error) stateText = "config.json 读取异常，请查看下方问题";
+    else if (exists && valid) stateText = "config.json 已找到，配置有效";
+    else if (exists) stateText = "config.json 已找到，尚需补全";
+    else stateText = "config.json 尚未创建，保存后会自动生成";
+    setText(U.configFileState, stateText);
+    setText(U.configPath, cfg.path || "—");
+
+    var bothFromConfig = sources.username === "config" && sources.password === "config";
+    show(U.reassure, valid && bothFromConfig && missingEnv.length > 0);
+
+    show(U.overrideNote, overrides.length > 0);
+    if (overrides.length) {
+      setText(U.overrideText, "环境变量正在覆盖 config.json：" + overrides.join("、") + "。网页显示与守护进程使用的都是覆盖后的生效值。");
+    }
+
+    var missingRequiredEnv = [];
+    env.forEach(function (item) {
+      if (item && item.required === true && item.set !== true) missingRequiredEnv.push(item.name || "");
+    });
+    if (missingRequiredEnv.length) {
+      setText(U.envSummary, "未设置的必需环境变量：" + missingRequiredEnv.join("、"));
+      U.envSummary.setAttribute("data-kind", "warn");
+    } else {
+      setText(U.envSummary, "必需环境变量已设置");
+      U.envSummary.setAttribute("data-kind", "ok");
+    }
+
+    var envSig = JSON.stringify(env);
+    if (envSig !== S.envSignature) {
+      S.envSignature = envSig;
+      buildEnvList(env);
+    }
+    var sourceSig = JSON.stringify([sources.username || null, sources.password || null]);
+    if (sourceSig !== S.sourceSignature) {
+      S.sourceSignature = sourceSig;
+      buildSourceList(sources);
+    }
+    show(U.errorsBlock, errors.length > 0);
+    var errorSig = JSON.stringify(errors);
+    if (errorSig !== S.errorSignature) {
+      S.errorSignature = errorSig;
+      var frag = document.createDocumentFragment();
+      errors.forEach(function (msg) { frag.appendChild(create("li", "error-item", msg)); });
+      U.errorList.replaceChildren(frag);
+    }
+  }
+
+  function renderSystem(data, auto, logs) {
+    var installed = auto.installed === true;
+    U.autostartCard.setAttribute("data-on", installed ? "true" : "false");
+    setText(U.autostartTitle, "开机自启 · " + (installed ? "已安装" : "未安装"));
+    setText(U.autostartPill, installed ? "installed" : "uninstalled");
+    U.autostartPill.setAttribute("data-kind", installed ? "ok" : "none");
+    setText(U.autostartDetail, auto.detail || (installed ? "已安装：登录 Windows 后会自动在后台启动守护进程。" : "未安装：启动文件夹中没有 GDOU-AutoLogin.vbs。"));
+    var vbs = auto.startup_vbs ? String(auto.startup_vbs) : "";
+    show(U.autostartPath, !!vbs);
+    if (vbs) setText(U.autostartPathText, vbs);
+    show(U.autostartReenable, !installed);
+    setText(U.diagConfigPath, (data.config && data.config.path) || "—");
+    setText(U.diagLogPath, logs.path || "—");
+    var py = data.python && typeof data.python === "object" ? data.python : {};
+    setText(U.diagPython, py.version ? "Python " + py.version : "—");
+    setText(U.diagPythonExe, py.executable || "");
+    show(U.diagPythonExe, !!py.executable);
+    setText(U.diagBaseDir, data.base_dir || "—");
+  }
+
+  function renderLogs(logs, now) {
+    var lines = Array.isArray(logs.lines) ? logs.lines.map(function (line) { return String(line); }) : [];
+    if (lines.length > 80) lines = lines.slice(lines.length - 80);
+    if (lines.length) setText(U.logMeta, "最后 " + lines.length + " 行 · " + clockText(now) + " 更新");
+    else setText(U.logMeta, "暂无日志 · " + clockText(now) + " 更新");
+    var sig = JSON.stringify(lines);
+    if (sig === S.logSignature) return;
+    S.logSignature = sig;
+    var frag = document.createDocumentFragment();
+    if (!lines.length) {
+      var empty = create("div", "log-empty", "暂无日志");
+      empty.appendChild(create("span", "log-empty__hint", "激活守护进程后，这里会显示最近 80 行运行记录。"));
+      frag.appendChild(empty);
+    } else {
+      lines.forEach(function (line) {
+        var upper = line.toUpperCase();
+        var level = "";
+        if (upper.indexOf("[ERROR]") !== -1 || upper.indexOf("[FATAL]") !== -1) level = " error";
+        else if (upper.indexOf("[WARN]") !== -1 || upper.indexOf("[WARNING]") !== -1) level = " warn";
+        frag.appendChild(create("div", "log-line" + (level ? " log-line--" + level : ""), line));
+      });
+    }
+    U.logBox.replaceChildren(frag);
+    U.logBox.scrollTop = U.logBox.scrollHeight;
+  }
+
+  function renderStatusMessage(d) {
+    if (d.running !== true) {
+      setText(U.lastMessage, "尚未启动守护进程");
+      show(U.statusResultWrap, false);
+      return;
+    }
+    var message = d.last_message || (d.phase === "checking" ? "正在检测网络……" : "等待守护进程更新状态");
+    setText(U.lastMessage, message);
+    if (d.last_check_result && d.last_check_at !== null && d.last_check_at !== undefined) {
+      var text = "";
+      if (d.last_check_result === "online") text = "上次检测：网络已在线，无需登录";
+      else if (d.last_check_result === "login_ok") text = "上次检测：认证成功，已联网";
+      else if (d.last_check_result === "login_failed") {
+        text = "上次检测：认证未成功";
+        var fails = Number(d.consecutive_failures);
+        if (isFinite(fails) && fails > 0) text += "（连续 " + fails + " 次）";
+      } else text = "上次检测：已完成";
+      setText(U.statusResult, text);
+      U.statusResultWrap.setAttribute("data-kind", d.last_check_result === "login_failed" ? "fail" : "ok");
+      show(U.statusResultWrap, true);
+    } else {
+      show(U.statusResultWrap, false);
+    }
+  }
+
+  function renderStatusMetrics(d, eff, now) {
+    var running = d.running === true;
+    if (running && d.last_check_at !== null && d.last_check_at !== undefined) {
+      setText(U.lastCheck, agoText(d.last_check_at, now));
+      setText(U.lastCheckSub, clockText(d.last_check_at));
+    } else {
+      setText(U.lastCheck, "—");
+      setText(U.lastCheckSub, running ? "尚无记录" : "等待激活");
+    }
+    if (!running) {
+      setText(U.nextCheck, "—");
+      setText(U.nextCheckSub, "等待激活");
+    } else if (d.paused || d.mode === "idle" || d.phase === "idle") {
+      setText(U.nextCheck, "已暂停");
+      setText(U.nextCheckSub, "空闲中不检测");
+    } else if (d.phase === "checking") {
+      setText(U.nextCheck, "正在检测");
+      setText(U.nextCheckSub, "请稍候");
+    } else if (d.next_check_at !== null && d.next_check_at !== undefined) {
+      setText(U.nextCheck, inText(d.next_check_at, now));
+      setText(U.nextCheckSub, clockText(d.next_check_at));
+    } else {
+      setText(U.nextCheck, "—");
+      setText(U.nextCheckSub, "等待调度");
+    }
+    if (running) {
+      setText(U.idleValue, d.idle_seconds === null || d.idle_seconds === undefined ? "—" : spanText(d.idle_seconds));
+      var idleTimeout = Number(d.idle_timeout);
+      if (isFinite(idleTimeout) && idleTimeout > 0) setText(U.idleSub, "超过 " + durationPhrase(idleTimeout) + "暂停检测");
+      else setText(U.idleSub, "空闲暂停已关闭");
+    } else {
+      setText(U.idleValue, "—");
+      setText(U.idleSub, "等待激活");
+    }
+    var account = running ? (d.username || eff.username || "") : (eff.username || "");
+    setText(U.accountValue, account || "未设置");
+    if (running) {
+      var ssid = d.wifi_ssid || eff.wifi_ssid || "";
+      setText(U.accountSub, ssid ? "Wi-Fi · " + ssid : "未指定 Wi-Fi");
+    } else {
+      setText(U.accountSub, account ? "激活后生效" : "等待填写");
+    }
+  }
+
+  function renderFollowup(data) {
+    if (!S.activation) { show(U.followup, false); return; }
+    var d = data.daemon && typeof data.daemon === "object" ? data.daemon : {};
+    var stateName = "pending";
+    var text = "";
+    if (d.running !== true) {
+      stateName = "fail";
+      text = "守护进程当前未运行，无法获取检测结果。请查看上方步骤或运行日志。";
+    } else if (d.paused || d.mode === "idle" || d.phase === "idle") {
+      stateName = "warn";
+      text = "守护进程已启动，但当前处于空闲暂停；重新操作电脑后会立即恢复检测。";
+    } else if (d.phase === "starting" || d.phase === "checking") {
+      stateName = "pending";
+      text = d.phase === "starting" ? "守护进程已启动，正在加载配置并准备检测…" : "已通知守护进程立即检测，正在确认网络连接…";
+    } else {
+      var fresh = d.last_check_at !== null && d.last_check_at !== undefined && Number(d.last_check_at) >= S.activation.startedAt - 1;
+      if (fresh && d.last_check_result === "login_ok") {
+        stateName = "ok";
+        text = "检测结果：成功登录。" + sentence(d.last_message || "认证成功，已联网");
+      } else if (fresh && d.last_check_result === "online") {
+        stateName = "ok";
+        text = "检测结果：当前网络已在线，无需登录。" + sentence(d.last_message || "已联网，连接正常");
+      } else if (fresh && d.last_check_result === "login_failed") {
+        stateName = "fail";
+        text = "检测结果：登录失败。" + sentence(d.last_message || "未联网，认证未成功，稍后重试") + "可查看运行日志，稍后重试或点击「立即检测」。";
+      } else if (Date.now() > S.activation.deadline) {
+        stateName = "warn";
+        text = "暂未收到新的检测结果，守护进程可能仍在检测。可查看运行日志，或点击「刷新」。";
+      } else {
+        stateName = "pending";
+        text = "已通知守护进程立即检测，正在等待检测结果…";
+      }
+    }
+    show(U.followup, true);
+    U.followup.setAttribute("data-state", stateName);
+    setText(U.followupText, text);
+  }
+
+  function announceStatus(d) {
+    var sig = (d.running ? "1" : "0") + "|" + (d.mode || "") + "|" + (d.phase || "") + "|" + (d.last_check_result || "") + "|" + (d.last_check_at === null || d.last_check_at === undefined ? "" : String(d.last_check_at));
+    if (sig === S.lastAnnouncement) return;
+    S.lastAnnouncement = sig;
+    var phase = derivePhase(d);
+    var text = "守护进程状态：" + phase.hero + "。";
+    if (d.running && d.last_message) text += d.last_message;
+    setText(U.statusAnnouncer, text);
+  }
+
+  function applyOverview(data) {
+    var cfg = data.config && typeof data.config === "object" ? data.config : {};
+    var eff = cfg.effective && typeof cfg.effective === "object" ? cfg.effective : {};
+    var d = data.daemon && typeof data.daemon === "object" ? data.daemon : { running: false };
+    var auto = data.autostart && typeof data.autostart === "object" ? data.autostart : {};
+    var logs = data.logs && typeof data.logs === "object" ? data.logs : {};
+    var now = finiteNumber(data.now);
+    if (now === null) now = Date.now() / 1000;
+
+    show(U.connBanner, false);
+    U.syncState.setAttribute("data-state", "ok");
+    setText(U.syncText, "已同步 " + clockText(now));
+
+    var phase = derivePhase(d);
+    applyHero(phase);
+
+    U.daemonPill.setAttribute("data-on", d.running === true ? "true" : "false");
+    setText(U.daemonPillText, d.running === true ? "运行中" : "未运行");
+
+    renderStatusMessage(d);
+    renderStatusMetrics(d, eff, now);
+    setText(U.policyText, policyText(d, eff));
+
+    show(U.notRunningNotice, d.running !== true);
+    if (d.running !== true) {
+      var nt = d.stale ? "守护进程尚未运行（发现残留的运行标记，重新激活后会清理）。" : "守护进程尚未运行。";
+      nt += cfg.valid === true ? "点击下方「保存并激活」即可启动守护进程并立即检测。" : "请在下方填写账号和密码，然后点击「保存并激活」启动检测。";
+      setText(U.notRunningText, nt);
+    }
+
+    renderOnboarding(cfg);
+    renderCheckup(cfg);
+    renderSystem(data, auto, logs);
+    renderLogs(logs, now);
+    updatePasswordPlaceholder(eff);
+
+    if (!S.prefilled) {
+      S.prefilled = true;
+      if (!S.formTouched) prefillForm(eff);
+    }
+    renderFollowup(data);
+    announceStatus(d);
+    updateActionAvailability();
+  }
+
+  // ---------- 网络请求与轮询 ----------
+  async function apiFetch(path, method, body) {
+    var headers = { "Accept": "application/json", "X-GDOU-Token": TOKEN };
+    var init = { method: method, headers: headers, cache: "no-store", credentials: "omit", redirect: "error" };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    var res = await fetch(path, init);
+    var text = "";
+    try { text = await res.text(); } catch (err) {}
+    var data = null;
+    if (text) { try { data = JSON.parse(text); } catch (err2) { data = null; } }
+    return { ok: res.ok, status: res.status, data: data };
+  }
+
+  function clearPollTimer() {
+    if (S.pollTimer !== null) { window.clearTimeout(S.pollTimer); S.pollTimer = null; }
+  }
+  function currentDelay() { return Date.now() < S.fastUntil ? 1000 : 2000; }
+  function schedulePoll(delay) {
+    clearPollTimer();
+    if (S.stopped || document.hidden) return;
+    var wait = typeof delay === "number" ? delay : currentDelay();
+    S.pollTimer = window.setTimeout(pollTick, Math.max(0, wait));
+  }
+  async function pollTick() {
+    S.pollTimer = null;
+    if (S.stopped || document.hidden) return;
+    await requestOverview();
+    if (S.stopped || document.hidden) return;
+    schedulePoll(currentDelay());
+  }
+
+  function renderConnectionLost() {
+    show(U.connBanner, true);
+    var tries = S.failCount > 1 ? "已重试 " + S.failCount + " 次；" : "";
+    setText(U.connBannerText, sentence(S.connectionError) + tries + "正在自动重试，请确认启动窗口仍开着。");
+    U.syncState.setAttribute("data-state", "error");
+    setText(U.syncText, "连接中断 · 重试中");
+    root.setAttribute("data-tone", "offline");
+    setText(U.phasePillText, "连接中断");
+    setText(U.heroState, "连接中断");
+    setText(U.heroSub, "正在重试本机控制台");
+    U.signal.setAttribute("aria-label", "当前连接状态：连接中断");
+  }
+
+  function handleAuthLost(data) {
+    if (S.authLost) return;
+    S.authLost = true;
+    S.stopped = true;
+    clearPollTimer();
+    var detail = data && data.error ? "服务端返回：" + data.error : "";
+    setText(U.invalidDetail, detail);
+    root.setAttribute("data-view", "invalid");
+    clearToasts();
+    window.scrollTo(0, 0);
+    var heading = document.querySelector(".gate-view--invalid h1");
+    if (heading) {
+      heading.setAttribute("tabindex", "-1");
+      try { heading.focus({ preventScroll: true }); } catch (err) {}
+    }
+  }
+
+  function requestOverview() {
+    if (S.pollInFlight) return S.pollInFlight;
+    S.pollInFlight = (async function () {
+      var res;
+      try {
+        res = await apiFetch("/api/overview", "GET");
+      } catch (err) {
+        S.pollInFlight = null;
+        if (S.stopped) return false;
+        S.failCount += 1;
+        S.connectionError = "无法连接本地控制台";
+        renderConnectionLost();
+        return false;
+      }
+      if (S.stopped) { S.pollInFlight = null; return false; }
+      if (res.status === 403) { S.pollInFlight = null; handleAuthLost(res.data); return false; }
+      var data = res.data;
+      if (!res.ok || !data || data.ok !== true) {
+        S.pollInFlight = null;
+        S.failCount += 1;
+        S.connectionError = data && data.error ? "状态读取失败：" + data.error : "状态读取失败（HTTP " + res.status + "）";
+        renderConnectionLost();
+        return false;
+      }
+      S.overview = data;
+      S.clockOffset = typeof data.now === "number" && isFinite(data.now) ? data.now - Date.now() / 1000 : 0;
+      S.loaded = true;
+      S.connectionError = null;
+      S.failCount = 0;
+      S.pollInFlight = null;
+      applyOverview(data);
+      return true;
+    })();
+    return S.pollInFlight;
+  }
+
+  // ---------- 按钮状态与反馈 ----------
+  function updateActionAvailability() {
+    var ready = S.loaded && !S.stopped;
+    U.btnCheck.disabled = !ready || B.check || B.activate || B.uninstall || B.shutdown;
+    U.btnPortal.disabled = !ready || B.portal || B.activate || B.uninstall || B.shutdown;
+    U.btnRefresh.disabled = B.refresh || S.stopped;
+    U.btnShutdown.disabled = !ready || B.shutdown || B.activate || B.uninstall;
+    var installed = !!(S.overview && S.overview.autostart && S.overview.autostart.installed === true);
+    U.btnUninstall.disabled = !ready || !installed || B.uninstall || B.activate || B.shutdown;
+    U.btnUninstall.title = installed ? "只移除 Windows 开机启动项，不会停止当前守护进程" : "开机自启当前未安装";
+    U.btnActivate.disabled = B.activate || B.uninstall || B.shutdown || S.stopped;
+  }
+  function setBtnBusy(btn, isBusy, busyText) {
+    var label = btn.querySelector(".btn__label");
+    if (isBusy) {
+      btn.classList.add("is-loading");
+      btn.setAttribute("aria-busy", "true");
+      if (label) label.textContent = busyText;
+      btn.disabled = true;
+    } else {
+      btn.classList.remove("is-loading");
+      btn.removeAttribute("aria-busy");
+      if (label) label.textContent = label.getAttribute("data-idle") || label.textContent;
+    }
+    updateActionAvailability();
+  }
+  function setActionNote(kind, text) {
+    U.actionNote.setAttribute("data-kind", kind || "info");
+    setText(U.actionNoteText, text);
+    show(U.actionNote, true);
+  }
+  function clearActionNote() {
+    show(U.actionNote, false);
+    setText(U.actionNoteText, "");
+  }
+  function clearToasts() { U.toastRegion.replaceChildren(); }
+  function showToast(message, kind) {
+    if (S.stopped) return;
+    while (U.toastRegion.children.length >= 4) {
+      if (U.toastRegion.firstElementChild) U.toastRegion.removeChild(U.toastRegion.firstElementChild);
+      else break;
+    }
+    var node = create("div", "toast");
+    node.setAttribute("data-kind", kind || "info");
+    var dot = create("span", "toast__dot");
+    dot.setAttribute("aria-hidden", "true");
+    node.appendChild(dot);
+    node.appendChild(create("span", "toast__text", String(message)));
+    U.toastRegion.appendChild(node);
+    window.setTimeout(function () {
+      if (!node.parentNode) return;
+      node.classList.add("is-leaving");
+      window.setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, 240);
+    }, 5200);
+  }
+
+  // ---------- 激活回执 ----------
+  function hideActivateError() {
+    show(U.activateError, false);
+    setText(U.activateErrorText, "");
+  }
+  function showActivateError(message) {
+    setText(U.activateErrorText, message);
+    show(U.activateError, true);
+    try { U.activateError.focus({ preventScroll: false }); } catch (err) {}
+  }
+  function hideActivationResult() {
+    show(U.activationResult, false);
+    U.activationResult.removeAttribute("data-result");
+    show(U.activationProgress, false);
+    show(U.activationHint, false);
+    show(U.stepList, false);
+    U.stepList.replaceChildren();
+    show(U.followup, false);
+  }
+  function showActivationPending() {
+    show(U.activationResult, true);
+    U.activationResult.removeAttribute("data-result");
+    setText(U.activationSummary, "正在保存并启动…");
+    show(U.activationProgress, true);
+    show(U.activationHint, true);
+    show(U.stepList, false);
+    U.stepList.replaceChildren();
+    show(U.followup, false);
+  }
+  function renderActivationResult(data) {
+    var steps = Array.isArray(data.steps) ? data.steps : [];
+    var allOk = steps.length > 0 && steps.every(function (step) { return step && step.ok === true; });
+    var good = data.ok === true;
+    show(U.activationResult, true);
+    U.activationResult.setAttribute("data-result", good ? (allOk ? "ok" : "warn") : "error");
+    show(U.activationProgress, false);
+    show(U.activationHint, false);
+    var summary = good ? (allOk ? "激活完成，守护进程已启动" : "守护进程已启动，部分步骤未完成") : "激活未全部完成";
+    setText(U.activationSummary, summary);
+    var frag = document.createDocumentFragment();
+    steps.forEach(function (step, index) {
+      var ok = !!(step && step.ok === true);
+      var li = create("li", "step " + (ok ? "is-ok" : "is-fail"));
+      var mark = create("span", "step__mark", ok ? "✓" : "×");
+      mark.setAttribute("aria-hidden", "true");
+      li.appendChild(mark);
+      var body = create("div", "step__body");
+      var head = create("div", "step__head");
+      head.appendChild(create("span", "step__label", (step && step.label) || (step && step.key) || ("步骤 " + (index + 1))));
+      head.appendChild(create("span", "step__status", ok ? "完成" : "未完成"));
+      body.appendChild(head);
+      if (step && step.detail) body.appendChild(create("p", "step__detail", String(step.detail)));
+      li.appendChild(body);
+      frag.appendChild(li);
+    });
+    U.stepList.replaceChildren(frag);
+    show(U.stepList, steps.length > 0);
+    show(U.followup, true);
+    U.followup.setAttribute("data-state", "pending");
+    setText(U.followupText, "正在等待守护进程返回检测结果…");
+  }
+  function startActivateClock() {
+    stopActivateClock();
+    activateElapsed = 0;
+    activateClockId = window.setInterval(function () {
+      if (!B.activate) return;
+      activateElapsed += 1;
+      var label = U.btnActivate.querySelector(".btn__label");
+      if (label) label.textContent = "正在保存并启动… " + activateElapsed + " 秒";
+    }, 1000);
+  }
+  function stopActivateClock() {
+    if (activateClockId !== null) { window.clearInterval(activateClockId); activateClockId = null; }
+  }
+
+  function collectConfig() {
+    function intValue(input, min, max) {
+      var raw = String(input.value).trim();
+      if (!raw) return null;
+      var n = Number(raw);
+      if (!isFinite(n) || Math.floor(n) !== n || n < min || n > max) return null;
+      return n;
+    }
+    var check = intValue(U.check_interval, 1, 86400);
+    var retry = intValue(U.retry_interval, 1, 3600);
+    var idlePoll = intValue(U.idle_poll_interval, 1, 60);
+    var idleRaw = String(U.idle_timeout_minutes.value).trim();
+    var mins = Number(idleRaw);
+    if (!idleRaw || !isFinite(mins) || mins < 0 || mins > 1440) return null;
+    var idleSeconds = Math.round(mins * 60);
+    if (idleSeconds < 0 || idleSeconds > 86400) return null;
+    if (check === null || retry === null || idlePoll === null) return null;
+    return {
+      username: U.username.value.trim(),
+      password: U.password.value,
+      domain: U.domain.value.trim(),
+      portal: U.portal.value.trim(),
+      ac_id: U.ac_id.value.trim(),
+      wifi_ssid: U.wifi_ssid.value.trim(),
+      check_interval: check,
+      retry_interval: retry,
+      idle_timeout: idleSeconds,
+      idle_poll_interval: idlePoll
+    };
+  }
+
+  async function onActivate(event) {
+    if (event) event.preventDefault();
+    if (B.activate || B.uninstall || B.shutdown || S.stopped) return;
+    if (!U.accountForm.reportValidity()) return;
+    var config = collectConfig();
+    if (!config) {
+      showActivateError("请检查表单：数值项需为整数，空闲暂停阈值需在 0–1440 分钟之间。");
+      return;
+    }
+    hideActivateError();
+    B.activate = true;
+    var startedAt = nowSec();
+    S.activation = { startedAt: startedAt, deadline: 0 };
+    U.btnActivate.disabled = true;
+    setBtnBusy(U.btnActivate, true, "正在保存并启动…");
+    startActivateClock();
+    showActivationPending();
+    var sentPassword = U.password.value;
+    var installAutostart = U.installAutostart.checked;
+
+    try {
+      var res = await apiFetch("/api/activate", "POST", { config: config, install_autostart: installAutostart });
+      if (res.status === 403) { handleAuthLost(res.data); return; }
+      var data = res.data;
+      if (!res.ok) {
+        hideActivationResult();
+        S.activation = null;
+        showActivateError((data && data.error) || ("保存并激活失败（HTTP " + res.status + "），请稍后重试。"));
+        showToast("保存并激活未成功，请查看错误提示。", "error");
+        return;
+      }
+      if (!data || typeof data !== "object") data = {};
+      S.activation = { startedAt: startedAt, deadline: Date.now() + 30000 };
+      renderActivationResult(data);
+      var steps = Array.isArray(data.steps) ? data.steps : [];
+      var saved = steps.some(function (step) { return step && step.key === "save" && step.ok === true; });
+      if (saved && U.password.value === sentPassword) clearPasswordField();
+      var allOk = steps.length > 0 && steps.every(function (step) { return step && step.ok === true; });
+      if (data.ok === true) {
+        hideActivateError();
+        showToast(allOk ? "已保存并激活，正在等待检测结果。" : "守护进程已启动，请查看未完成的步骤。", allOk ? "success" : "info");
+      } else {
+        showActivateError(data.error || "激活未全部完成，请查看激活回执与运行日志。");
+        showToast("激活未全部完成，请查看回执提示。", "error");
+      }
+      S.fastUntil = Math.max(S.fastUntil, Date.now() + 30000);
+      schedulePoll(250);
+    } catch (err) {
+      hideActivationResult();
+      S.activation = null;
+      showActivateError("无法连接本地控制台，请确认启动窗口仍开着，然后重试。");
+      showToast("无法连接本地控制台", "error");
+    } finally {
+      stopActivateClock();
+      B.activate = false;
+      setBtnBusy(U.btnActivate, false, "");
+      updateActionAvailability();
+    }
+  }
+
+  // ---------- 快捷操作 ----------
+  async function onRefresh() {
+    if (B.refresh || S.stopped) return;
+    B.refresh = true;
+    clearActionNote();
+    setBtnBusy(U.btnRefresh, true, "正在刷新…");
+    try {
+      var ok = await requestOverview();
+      if (S.stopped) return;
+      if (ok) setActionNote("ok", "已刷新本机状态。");
+      else {
+        setActionNote("error", "刷新失败：" + sentence(S.connectionError || "无法连接本地控制台"));
+        showToast("刷新失败，正在自动重试。", "error");
+      }
+      schedulePoll(currentDelay());
+    } finally {
+      B.refresh = false;
+      setBtnBusy(U.btnRefresh, false, "");
+      updateActionAvailability();
+    }
+  }
+
+  async function onCheck() {
+    if (B.check || B.activate || B.uninstall || B.shutdown || S.stopped) return;
+    B.check = true;
+    clearActionNote();
+    setBtnBusy(U.btnCheck, true, "正在通知…");
+    try {
+      var res = await apiFetch("/api/check", "POST", {});
+      if (res.status === 403) { handleAuthLost(res.data); return; }
+      if (res.ok && res.data && res.data.ok === true) {
+        setActionNote("ok", "已通知守护进程立即检测，结果会更新到「当前状态」。");
+        showToast("已发出立即检测指令", "success");
+        S.fastUntil = Math.max(S.fastUntil, Date.now() + 10000);
+        schedulePoll(500);
+      } else {
+        var msg = (res.data && res.data.error) || ("立即检测失败（HTTP " + res.status + "）。");
+        setActionNote("error", sentence(msg));
+        showToast(sentence(msg), "error");
+      }
+    } catch (err) {
+      var net = "无法连接本地控制台，请确认启动窗口仍开着后重试。";
+      setActionNote("error", net);
+      showToast(net, "error");
+    } finally {
+      B.check = false;
+      setBtnBusy(U.btnCheck, false, "");
+      updateActionAvailability();
+    }
+  }
+
+  async function onPortal() {
+    if (B.portal || B.activate || B.uninstall || B.shutdown || S.stopped) return;
+    B.portal = true;
+    clearActionNote();
+    setBtnBusy(U.btnPortal, true, "正在打开认证页…");
+    try {
+      var res = await apiFetch("/api/open-portal", "POST", {});
+      if (res.status === 403) { handleAuthLost(res.data); return; }
+      var payload = res.data || {};
+      if (!res.ok) {
+        var failMsg = payload.error || ("打开认证页失败（HTTP " + res.status + "）。");
+        setActionNote("error", sentence(failMsg));
+        showToast(sentence(failMsg), "error");
+        return;
+      }
+      var ok = payload.ok === true;
+      var msg = payload.message || (ok ? "已打开认证页。" : "打开认证页失败。");
+      setActionNote(ok ? "ok" : "error", sentence(msg));
+      showToast(sentence(msg), ok ? "success" : "error");
+    } catch (err) {
+      var net = "无法连接本地控制台，请确认启动窗口仍开着后重试。";
+      setActionNote("error", net);
+      showToast(net, "error");
+    } finally {
+      B.portal = false;
+      setBtnBusy(U.btnPortal, false, "");
+      updateActionAvailability();
+    }
+  }
+
+  async function onUninstall() {
+    if (B.uninstall || B.activate || B.shutdown || S.stopped) return;
+    B.uninstall = true;
+    clearActionNote();
+    setBtnBusy(U.btnUninstall, true, "正在卸载自启…");
+    try {
+      var res = await apiFetch("/api/uninstall-autostart", "POST", {});
+      if (res.status === 403) { handleAuthLost(res.data); return; }
+      var payload = res.data || {};
+      var ok = res.ok && payload.ok === true;
+      var msg = payload.message || payload.error || (ok ? "开机自启已卸载。" : "卸载开机自启失败（HTTP " + res.status + "）。");
+      setActionNote(ok ? "ok" : "error", msg);
+      showToast(ok ? "开机自启已卸载，守护进程不受影响。" : "卸载开机自启未成功，请查看提示。", ok ? "success" : "error");
+      await requestOverview();
+      if (!S.stopped) schedulePoll(currentDelay());
+    } catch (err) {
+      var net = "无法连接本地控制台，请确认启动窗口仍开着后重试。";
+      setActionNote("error", net);
+      showToast(net, "error");
+    } finally {
+      B.uninstall = false;
+      setBtnBusy(U.btnUninstall, false, "");
+      updateActionAvailability();
+    }
+  }
+
+  async function onShutdown() {
+    if (B.shutdown || B.activate || B.uninstall || S.stopped) return;
+    B.shutdown = true;
+    clearActionNote();
+    setBtnBusy(U.btnShutdown, true, "正在关闭…");
+    try {
+      var res = await apiFetch("/api/shutdown", "POST", {});
+      if (res.status === 403) { handleAuthLost(res.data); return; }
+      if (res.ok && res.data && res.data.ok === true) {
+        S.closed = true;
+        S.stopped = true;
+        clearPollTimer();
+        clearToasts();
+        root.setAttribute("data-view", "closed");
+        window.scrollTo(0, 0);
+        document.title = "控制台已关闭 · GDOU.NET 自动登录";
+        var heading = document.querySelector(".gate-view--closed h1");
+        if (heading) {
+          heading.setAttribute("tabindex", "-1");
+          try { heading.focus({ preventScroll: true }); } catch (err) {}
+        }
+        return;
+      }
+      var msg = (res.data && res.data.error) || ("关闭控制台失败（HTTP " + res.status + "）。");
+      setActionNote("error", sentence(msg));
+      showToast(sentence(msg), "error");
+    } catch (err) {
+      var net = "无法连接本地控制台，请确认启动窗口的状态后重试。";
+      setActionNote("error", net);
+      showToast(net, "error");
+    } finally {
+      if (!S.closed) {
+        B.shutdown = false;
+        setBtnBusy(U.btnShutdown, false, "");
+        updateActionAvailability();
+      }
+    }
+  }
+
+  // ---------- 事件绑定与启动 ----------
+  function bindEvents() {
+    U.accountForm.addEventListener("submit", onActivate);
+    U.accountForm.addEventListener("input", function (event) {
+      var target = event.target;
+      if (target && target.type !== "checkbox") S.formTouched = true;
+    });
+    U.passwordToggle.addEventListener("click", function () {
+      setPasswordVisibility(U.password.type === "password");
+    });
+    U.onboardingJump.addEventListener("click", function () {
+      window.setTimeout(function () {
+        var target = U.username;
+        var cfg = S.overview && S.overview.config ? S.overview.config : null;
+        var missing = cfg && Array.isArray(cfg.missing_fields) ? cfg.missing_fields : [];
+        if (missing.indexOf("username") === -1 && missing.indexOf("password") !== -1) target = U.password;
+        else if (String(U.username.value).trim() !== "") target = U.password;
+        try {
+          target.focus();
+          if (typeof target.select === "function") target.select();
+        } catch (err) {}
+      }, 0);
+    });
+    U.btnCheck.addEventListener("click", onCheck);
+    U.btnPortal.addEventListener("click", onPortal);
+    U.btnRefresh.addEventListener("click", onRefresh);
+    U.btnUninstall.addEventListener("click", onUninstall);
+    U.btnShutdown.addEventListener("click", onShutdown);
+    document.addEventListener("visibilitychange", function () {
+      if (S.stopped) return;
+      if (document.hidden) { clearPollTimer(); return; }
+      schedulePoll(0);
+    });
+    window.addEventListener("online", function () {
+      if (!S.stopped && !document.hidden) schedulePoll(0);
+    });
+  }
+
+  bindEvents();
+  updateActionAvailability();
+  schedulePoll(0);
+})();
 </script>
 </body>
 </html>
